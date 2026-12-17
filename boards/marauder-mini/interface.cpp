@@ -5,10 +5,23 @@
 #define JOY_X 35
 #define JOY_Y 34
 #define JOY_SW 33
-#define JOY_LOW  1000
-#define JOY_HIGH 3000
 #define JOY_INV_H 0
 #define JOY_INV_V 0
+
+// Tuning joystick
+#define JOY_ENTER      1100   // harus didorong sejauh ini dari tengah untuk dihitung
+#define JOY_EXIT       600    // dianggap masih ditahan selama di atas nilai ini
+#define JOY_DEBOUNCE   50     // ms arah harus stabil
+#define JOY_REPEAT_MS  500   // ms jeda ulang saat ditahan
+
+static int joyCenterX = 2048;
+static int joyCenterY = 2048;
+
+static int readAvg(int pin) {
+    long sum = 0;
+    for (int i = 0; i < 8; i++) sum += analogRead(pin);
+    return (int)(sum / 8);
+}
 
 /***************************************************************************************
 ** Function name: _setup_gpio()
@@ -19,6 +32,16 @@ void _setup_gpio() {
     pinMode(JOY_X, INPUT);
     pinMode(JOY_Y, INPUT);
     pinMode(JOY_SW, INPUT_PULLUP);
+
+    // Kalibrasi titik tengah joystick (jangan disentuh saat boot)
+    long sx = 0, sy = 0;
+    for (int i = 0; i < 32; i++) {
+        sx += analogRead(JOY_X);
+        sy += analogRead(JOY_Y);
+        delay(2);
+    }
+    joyCenterX = (int)(sx / 32);
+    joyCenterY = (int)(sy / 32);
 
     bruceConfig.colorInverted = 0;
     bruceConfigPins.rotation = 0; // portrait mode for Phantom
@@ -91,45 +114,74 @@ void InputHandler(void) {
         return;
     }
 
-    // Joystick: dorong = langsung hitung 1x, ditahan = ulang tiap REPEAT_MS
+    // Joystick: dorong = langsung hitung, ditahan = ulang tiap JOY_REPEAT_MS
+    // Arah fisik: 0=netral, 1=kiri(x-), 2=kanan(x+), 3=atas(y-), 4=bawah(y+)
+    static int activeDir = 0;
+    static int pendingDir = 0;
+    static unsigned long pendingT = 0;
     static unsigned long lastMoveT = 0;
-    static int lastDir = 0; // 0=netral, 1=kiri, 2=kanan, 3=atas, 4=bawah
-    const unsigned long REPEAT_MS = 2000;
 
-    int x = analogRead(JOY_X);
-    int y = analogRead(JOY_Y);
+    int dx = readAvg(JOY_X) - joyCenterX;
+    int dy = readAvg(JOY_Y) - joyCenterY;
+    int ax = abs(dx);
+    int ay = abs(dy);
+
+    int cand = 0;
+    if (activeDir != 0) {
+        // Sedang ditahan: tetap dianggap selama masih di atas JOY_EXIT
+        int s;
+        bool dominant;
+        switch (activeDir) {
+            case 1:  s = -dx; dominant = (ax >= ay); break;
+            case 2:  s =  dx; dominant = (ax >= ay); break;
+            case 3:  s = -dy; dominant = (ay >  ax); break;
+            default: s =  dy; dominant = (ay >  ax); break;
+        }
+        if (s > JOY_EXIT && dominant) cand = activeDir;
+    }
+    if (cand == 0) {
+        // Arah baru: harus melewati JOY_ENTER dan sumbu dominan
+        if (ax >= ay) {
+            if (dx < -JOY_ENTER)      cand = 1;
+            else if (dx > JOY_ENTER)  cand = 2;
+        } else {
+            if (dy < -JOY_ENTER)      cand = 3;
+            else if (dy > JOY_ENTER)  cand = 4;
+        }
+    }
+
+    // Debounce: arah harus stabil dulu
+    if (cand != pendingDir) {
+        pendingDir = cand;
+        pendingT = now;
+    }
+    if (now - pendingT < JOY_DEBOUNCE) return;
 
     bool left = false, right = false, up = false, down = false;
-    int dir = 0;
 
-    bool horizontalWins = (abs(x - 2048) >= abs(y - 2048));
-    if (horizontalWins) {
-        if (x < JOY_LOW)       dir = JOY_INV_H ? 2 : 1;
-        else if (x > JOY_HIGH) dir = JOY_INV_H ? 1 : 2;
-    } else {
-        if (y < JOY_LOW)       dir = JOY_INV_V ? 4 : 3;
-        else if (y > JOY_HIGH) dir = JOY_INV_V ? 3 : 4;
+    if (pendingDir == 0) {
+        activeDir = 0;
+        return;
     }
 
-    if (dir == 0) {
-        lastDir = 0;
-    } else {
-        bool fire = false;
-        if (dir != lastDir) {
-            fire = true;
-            lastDir = dir;
-            lastMoveT = now;
-        } else if (now - lastMoveT >= REPEAT_MS) {
-            fire = true;
-            lastMoveT = now;
-        }
-        if (fire) {
-            left  = (dir == 1);
-            right = (dir == 2);
-            up    = (dir == 3);
-            down  = (dir == 4);
-        }
+    bool fire = false;
+    if (pendingDir != activeDir) {
+        fire = true;
+        activeDir = pendingDir;
+        lastMoveT = now;
+    } else if (now - lastMoveT >= JOY_REPEAT_MS) {
+        fire = true;
+        lastMoveT = now;
     }
+    if (!fire) return;
+
+    int d = activeDir;
+    if (JOY_INV_H) { if (d == 1) d = 2; else if (d == 2) d = 1; }
+    if (JOY_INV_V) { if (d == 3) d = 4; else if (d == 4) d = 3; }
+    left  = (d == 1);
+    right = (d == 2);
+    up    = (d == 3);
+    down  = (d == 4);
 
     bool inMainMenu = (menuOptionType == MENU_TYPE_MAIN);
     if (!inMainMenu) { bool t = left; left = right; right = t; }
