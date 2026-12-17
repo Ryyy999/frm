@@ -91,31 +91,44 @@ void InputHandler(void) {
         return;
     }
 
-    // Joystick: satu dorongan = satu gerakan, tidak berulang selama ditahan
-    static bool hArmed = true;
-    static bool vArmed = true;
-    const int NEUTRAL_LOW  = 1500;
-    const int NEUTRAL_HIGH = 2500;
+    // Joystick: dorong = langsung hitung 1x, ditahan = ulang tiap REPEAT_MS
+    static unsigned long lastMoveT = 0;
+    static int lastDir = 0; // 0=netral, 1=kiri, 2=kanan, 3=atas, 4=bawah
+    const unsigned long REPEAT_MS = 2000;
 
     int x = analogRead(JOY_X);
     int y = analogRead(JOY_Y);
 
-    if (x > NEUTRAL_LOW && x < NEUTRAL_HIGH) hArmed = true;
-    if (y > NEUTRAL_LOW && y < NEUTRAL_HIGH) vArmed = true;
-
     bool left = false, right = false, up = false, down = false;
-    bool horizontalWins = (abs(x - 2048) >= abs(y - 2048));
+    int dir = 0;
 
-    if (horizontalWins && hArmed) {
-        bool l = JOY_INV_H ? (x > JOY_HIGH) : (x < JOY_LOW);
-        bool r = JOY_INV_H ? (x < JOY_LOW)  : (x > JOY_HIGH);
-        if (l) { left = true; hArmed = false; }
-        if (r) { right = true; hArmed = false; }
-    } else if (!horizontalWins && vArmed) {
-        bool u = JOY_INV_V ? (y > JOY_HIGH) : (y < JOY_LOW);
-        bool d = JOY_INV_V ? (y < JOY_LOW)  : (y > JOY_HIGH);
-        if (u) { up = true; vArmed = false; }
-        if (d) { down = true; vArmed = false; }
+    bool horizontalWins = (abs(x - 2048) >= abs(y - 2048));
+    if (horizontalWins) {
+        if (x < JOY_LOW)       dir = JOY_INV_H ? 2 : 1;
+        else if (x > JOY_HIGH) dir = JOY_INV_H ? 1 : 2;
+    } else {
+        if (y < JOY_LOW)       dir = JOY_INV_V ? 4 : 3;
+        else if (y > JOY_HIGH) dir = JOY_INV_V ? 3 : 4;
+    }
+
+    if (dir == 0) {
+        lastDir = 0;
+    } else {
+        bool fire = false;
+        if (dir != lastDir) {
+            fire = true;
+            lastDir = dir;
+            lastMoveT = now;
+        } else if (now - lastMoveT >= REPEAT_MS) {
+            fire = true;
+            lastMoveT = now;
+        }
+        if (fire) {
+            left  = (dir == 1);
+            right = (dir == 2);
+            up    = (dir == 3);
+            down  = (dir == 4);
+        }
     }
 
     bool inMainMenu = (menuOptionType == MENU_TYPE_MAIN);
