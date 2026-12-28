@@ -9,18 +9,20 @@
 #define JOY_INV_V 0
 
 // Tuning joystick
-#define JOY_ENTER      1100   // harus didorong sejauh ini dari tengah untuk dihitung
-#define JOY_EXIT       600    // dianggap masih ditahan selama di atas nilai ini
-#define JOY_DEBOUNCE   50     // ms arah harus stabil
-#define JOY_REPEAT_MS  500   // ms jeda ulang saat ditahan
+#define JOY_ENTER      1400   // jarak dari tengah untuk mulai dihitung
+#define JOY_EXIT       800    // masih dianggap ditahan selama di atas ini
+#define JOY_DEADZONE   350    // di dalam zona ini titik tengah ikut menyesuaikan
+#define JOY_DEBOUNCE   120    // ms arah harus stabil
+#define JOY_REPEAT_MS  1000   // ms jeda ulang saat ditahan
+#define JOY_BOOT_WAIT  1500   // ms diabaikan setelah boot, lalu kalibrasi
 
 static int joyCenterX = 2048;
 static int joyCenterY = 2048;
 
 static int readAvg(int pin) {
     long sum = 0;
-    for (int i = 0; i < 8; i++) sum += analogRead(pin);
-    return (int)(sum / 8);
+    for (int i = 0; i < 16; i++) sum += analogRead(pin);
+    return (int)(sum / 16);
 }
 
 /***************************************************************************************
@@ -32,16 +34,6 @@ void _setup_gpio() {
     pinMode(JOY_X, INPUT);
     pinMode(JOY_Y, INPUT);
     pinMode(JOY_SW, INPUT_PULLUP);
-
-    // Kalibrasi titik tengah joystick (jangan disentuh saat boot)
-    long sx = 0, sy = 0;
-    for (int i = 0; i < 32; i++) {
-        sx += analogRead(JOY_X);
-        sy += analogRead(JOY_Y);
-        delay(2);
-    }
-    joyCenterX = (int)(sx / 32);
-    joyCenterY = (int)(sy / 32);
 
     bruceConfig.colorInverted = 0;
     bruceConfigPins.rotation = 0; // portrait mode for Phantom
@@ -114,6 +106,22 @@ void InputHandler(void) {
         return;
     }
 
+    // Tunggu ADC stabil setelah boot, lalu kalibrasi titik tengah sekali
+    static bool calibrated = false;
+    if (!calibrated) {
+        if (now < JOY_BOOT_WAIT) return;
+        long sx = 0, sy = 0;
+        for (int i = 0; i < 32; i++) {
+            sx += analogRead(JOY_X);
+            sy += analogRead(JOY_Y);
+            delay(2);
+        }
+        joyCenterX = (int)(sx / 32);
+        joyCenterY = (int)(sy / 32);
+        calibrated = true;
+        return;
+    }
+
     // Joystick: dorong = langsung hitung, ditahan = ulang tiap JOY_REPEAT_MS
     // Arah fisik: 0=netral, 1=kiri(x-), 2=kanan(x+), 3=atas(y-), 4=bawah(y+)
     static int activeDir = 0;
@@ -121,14 +129,21 @@ void InputHandler(void) {
     static unsigned long pendingT = 0;
     static unsigned long lastMoveT = 0;
 
-    int dx = readAvg(JOY_X) - joyCenterX;
-    int dy = readAvg(JOY_Y) - joyCenterY;
+    int rx = readAvg(JOY_X);
+    int ry = readAvg(JOY_Y);
+    int dx = rx - joyCenterX;
+    int dy = ry - joyCenterY;
     int ax = abs(dx);
     int ay = abs(dy);
 
+    // Titik tengah ikut menyesuaikan pelan-pelan saat stick diam di tengah
+    if (ax < JOY_DEADZONE && ay < JOY_DEADZONE && activeDir == 0) {
+        joyCenterX += (rx - joyCenterX) / 16;
+        joyCenterY += (ry - joyCenterY) / 16;
+    }
+
     int cand = 0;
     if (activeDir != 0) {
-        // Sedang ditahan: tetap dianggap selama masih di atas JOY_EXIT
         int s;
         bool dominant;
         switch (activeDir) {
@@ -140,7 +155,6 @@ void InputHandler(void) {
         if (s > JOY_EXIT && dominant) cand = activeDir;
     }
     if (cand == 0) {
-        // Arah baru: harus melewati JOY_ENTER dan sumbu dominan
         if (ax >= ay) {
             if (dx < -JOY_ENTER)      cand = 1;
             else if (dx > JOY_ENTER)  cand = 2;
@@ -156,8 +170,6 @@ void InputHandler(void) {
         pendingT = now;
     }
     if (now - pendingT < JOY_DEBOUNCE) return;
-
-    bool left = false, right = false, up = false, down = false;
 
     if (pendingDir == 0) {
         activeDir = 0;
@@ -178,10 +190,10 @@ void InputHandler(void) {
     int d = activeDir;
     if (JOY_INV_H) { if (d == 1) d = 2; else if (d == 2) d = 1; }
     if (JOY_INV_V) { if (d == 3) d = 4; else if (d == 4) d = 3; }
-    left  = (d == 1);
-    right = (d == 2);
-    up    = (d == 3);
-    down  = (d == 4);
+    bool left  = (d == 1);
+    bool right = (d == 2);
+    bool up    = (d == 3);
+    bool down  = (d == 4);
 
     bool inMainMenu = (menuOptionType == MENU_TYPE_MAIN);
     if (!inMainMenu) { bool t = left; left = right; right = t; }
